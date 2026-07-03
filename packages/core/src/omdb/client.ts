@@ -75,6 +75,13 @@ export interface GetAllEpisodesOptions {
 }
 
 /**
+ * Upper bound on `getAllEpisodes`'s per-season fan-out. Each season costs one
+ * OMDB request against the ~1000/day quota, so an unusually long series (or an
+ * abusive request) must not be able to burn a large slice of it in one call.
+ */
+export const OMDB_MAX_SEASONS = 30;
+
+/**
  * Parse OMDB's `totalSeasons` string into a season count. OMDB returns "N/A"
  * for absent fields, which would otherwise become NaN; treat any non-positive
  * or non-numeric value as 0 seasons.
@@ -242,12 +249,18 @@ export const createOmdbClient = (
     if (details.Type !== "series") {
       return [];
     }
-    const totalSeasons = parseTotalSeasons(details.totalSeasons);
+    const totalSeasons = Math.min(parseTotalSeasons(details.totalSeasons), OMDB_MAX_SEASONS);
 
-    // Some series have gaps where a season fetch 404s; skip those rather than
-    // failing the whole series.
+    // Some series have gaps where a season lookup answers "not found"; skip
+    // those rather than failing the whole series. Every other failure
+    // (rate_limited, auth, transient) rethrows and fails the call, so a result
+    // truncated by a mid-series quota exhaustion is never mistaken for a
+    // complete, genuinely short series.
     const seasonPromises = Array.from({ length: totalSeasons }, (_, index) =>
-      getSeason({ seriesId: options.seriesId, season: index + 1 }).catch(() => null),
+      getSeason({ seriesId: options.seriesId, season: index + 1 }).catch((error: unknown) => {
+        if (error instanceof OmdbApiError && error.kind === "not_found") return null;
+        throw error;
+      }),
     );
 
     const seasons = await Promise.all(seasonPromises);
