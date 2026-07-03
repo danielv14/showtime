@@ -326,30 +326,14 @@ export interface TmdbKnownForItem {
   genre_ids?: number[];
 }
 
-// Multi-search result (can be movie, TV, or person)
-export interface TmdbMultiSearchResult {
-  id: number;
-  media_type: "movie" | "tv" | "person";
-  // Movie fields
-  title?: string;
-  original_title?: string;
-  release_date?: string;
-  // TV fields
-  name?: string;
-  original_name?: string;
-  first_air_date?: string;
-  // Person fields
-  known_for_department?: string;
-  known_for?: TmdbKnownForItem[];
-  // Common fields
-  overview?: string;
-  poster_path?: string | null;
-  backdrop_path?: string | null;
-  profile_path?: string | null;
-  vote_average?: number;
-  vote_count?: number;
-  genre_ids?: number[];
-}
+// Multi-search result (a movie, TV, or person result). On the wire each entry
+// is the corresponding per-type search shape plus a `media_type` tag, so this
+// is modelled as a discriminated union: narrowing on `media_type` yields the
+// per-type shape without casts.
+export type TmdbMultiSearchResult =
+  | (TmdbMovieSearchResult & { media_type: "movie" })
+  | (TmdbTvSearchResult & { media_type: "tv" })
+  | (TmdbPersonSearchResult & { media_type: "person" });
 
 // Video result (trailers, teasers, etc.)
 export interface TmdbVideo {
