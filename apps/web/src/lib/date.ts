@@ -29,16 +29,23 @@ export const lifespan = (birthday: string | null, deathday: string | null): stri
 };
 
 /**
- * Format an episode air date for display. OMDB air dates arrive as "DD Mon
- * YYYY"; anything unparseable is passed through as-is. Uses the runtime's
- * default locale (short month) since episode lists are a secondary surface.
+ * Format an episode air date for display ("Jan 20, 2008"). OMDB air dates
+ * arrive as "DD Mon YYYY"; anything unparseable is passed through as-is.
+ * Pinned to `en-US` and UTC like `formatDate`: episode lists render during SSR
+ * and again on client hydration, so the output must not depend on the
+ * runtime's locale or timezone (a mismatch breaks hydration and can shift the
+ * rendered day).
  */
 export const formatAirDate = (airDate: string): string => {
   const parsed = new Date(airDate);
   if (Number.isNaN(parsed.getTime())) return airDate;
-  return parsed.toLocaleDateString(undefined, {
+  // `new Date("20 Jan 2008")` parses in local time; rebuild the calendar date
+  // in UTC so the pinned-UTC formatting below can never shift the day.
+  const utcDate = new Date(Date.UTC(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()));
+  return utcDate.toLocaleDateString("en-US", {
     year: "numeric",
     month: "short",
     day: "numeric",
+    timeZone: "UTC",
   });
 };
