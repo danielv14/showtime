@@ -1,10 +1,12 @@
 import { createServerFn } from "@tanstack/react-start";
+import { notFound } from "@tanstack/react-router";
 import {
   capTotalPages,
   extractOmdbRatings,
   extractYear,
   NA,
   OmdbApiError,
+  TmdbApiError,
   type OmdbMovieDetails,
 } from "@showtime/core";
 import { getOmdb, getTmdb } from "./clients";
@@ -115,6 +117,20 @@ export const omdbCatch =
     setStatus("unavailable");
     return logUpstreamFailure(label, context)(error);
   };
+
+/**
+ * Rethrow a TMDB "no such id" as the router's `notFound()`, so a well-formed
+ * slug for a nonexistent id renders the 404 page instead of the error page.
+ * Thrown here in the server function (rather than caught in each route loader)
+ * because a server-fn error is serialized across the RPC boundary on client
+ * navigations, where an `instanceof TmdbApiError` check would no longer match;
+ * `notFound()` is transported intact by TanStack Start. Everything else
+ * rethrows so genuine outages still reach `ErrorView`.
+ */
+const rethrowNotFound = (error: unknown): never => {
+  if (error instanceof TmdbApiError && error.statusCode === 404) throw notFound();
+  throw error;
+};
 
 // ----- server functions -------------------------------------------------------
 //
@@ -236,6 +252,10 @@ export const getMovieDetail = createServerFn({ method: "GET" })
     // `isDegraded`) and the detail page can say why instead of dropping the
     // chips silently.
     let ratingsStatus: MediaRatingsStatus = "ok";
+    // Tracks whether any TMDB sub-fetch degraded to null, so a detail missing
+    // its cast/providers/similar after a transient TMDB blip is also cached
+    // briefly instead of staying gutted for the full day.
+    let tmdbIncomplete = false;
     return cached(
       `movie-detail:${id}`,
       TTL.day,
@@ -254,6 +274,9 @@ export const getMovieDetail = createServerFn({ method: "GET" })
           // to no section rather than breaking the rest of the detail page.
           tmdb.getMovieReviews(id).catch(logUpstreamFailure("tmdb.getMovieReviews", { id })),
         ]);
+        tmdbIncomplete = [credits, providers, videos, recommendations, reviews].some(
+          (result) => result === null,
+        );
         // An imdb_id lookup for a movie resolves to movie details.
         const omdbData = details.imdb_id
           ? await (omdb.getById({ imdbId: details.imdb_id }) as Promise<OmdbMovieDetails>).catch(
@@ -286,8 +309,8 @@ export const getMovieDetail = createServerFn({ method: "GET" })
           shapeReviews(reviews),
         );
       },
-      { isDegraded: () => ratingsStatus !== "ok" },
-    );
+      { isDegraded: () => ratingsStatus !== "ok" || tmdbIncomplete },
+    ).catch(rethrowNotFound);
   });
 
 export const getCollectionDetail = createServerFn({ method: "GET" })
@@ -301,7 +324,7 @@ export const getCollectionDetail = createServerFn({ method: "GET" })
         const tmdb = getTmdb();
         const collection = await tmdb.getCollection(id);
         return shapeCollection(collection);
-      }),
+      }).catch(rethrowNotFound),
   );
 
 export const getTvDetail = createServerFn({ method: "GET" })
@@ -313,6 +336,9 @@ export const getTvDetail = createServerFn({ method: "GET" })
     // `isDegraded`) and the detail page can say why instead of dropping the
     // chips silently.
     let ratingsStatus: MediaRatingsStatus = "ok";
+    // Same as the movie detail: a TMDB sub-fetch degrading to null makes the
+    // payload partial, so it should only be cached briefly.
+    let tmdbIncomplete = false;
     return cached(
       `tv-detail:${id}`,
       TTL.day,
@@ -333,6 +359,9 @@ export const getTvDetail = createServerFn({ method: "GET" })
           // to no section rather than breaking the rest of the detail page.
           tmdb.getTvReviews(id).catch(logUpstreamFailure("tmdb.getTvReviews", { id })),
         ]);
+        tmdbIncomplete = [credits, providers, videos, recommendations, reviews].some(
+          (result) => result === null,
+        );
         const year = extractYear(details.first_air_date);
         const omdbData = await omdb
           .getByTitle({
@@ -364,8 +393,8 @@ export const getTvDetail = createServerFn({ method: "GET" })
           shapeReviews(reviews),
         );
       },
-      { isDegraded: () => ratingsStatus !== "ok" },
-    );
+      { isDegraded: () => ratingsStatus !== "ok" || tmdbIncomplete },
+    ).catch(rethrowNotFound);
   });
 
 export const getPersonDetail = createServerFn({ method: "GET" })
@@ -381,15 +410,27 @@ export const getPersonDetail = createServerFn({ method: "GET" })
           tmdb.getPersonCombinedCredits(id),
         ]);
         return shapePerson(details, credits);
-      }),
+      }).catch(rethrowNotFound),
   );
 
 /**
  * Per-episode IMDb ratings across all seasons, for the heatmap. This is the
  * heaviest OMDB consumer (one call per season), so it carries the longest TTL.
+ * The validator enforces the IMDb id format: this server fn is a POST target
+ * anyone can hit directly, and each valid series id fans out to one OMDB call
+ * per season, so arbitrary input must not be able to drive that fan-out.
+ * Partial results cannot be cached here: core's `getAllEpisodes` fails the
+ * whole call on any non-"not found" season error, so a rate-limited fetch
+ * throws (nothing is stored) rather than freezing a truncated heatmap for a
+ * week.
  */
 export const getEpisodeRatings = createServerFn({ method: "GET" })
-  .validator((imdbId: string) => imdbId)
+  .validator((imdbId: string) => {
+    if (!/^tt\d{7,8}$/.test(imdbId)) {
+      throw new Error("Invalid IMDb series id");
+    }
+    return imdbId;
+  })
   .handler(
     async ({ data: imdbId }): Promise<EpisodeRatingsData> =>
       cached(`episodes:${imdbId}`, TTL.week, async () => {
