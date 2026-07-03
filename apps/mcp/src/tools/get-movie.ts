@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { defineTool, failWith } from "./define-tool.js";
-import { crewByJob, crewWriters } from "@showtime/core";
-import { NA } from "@showtime/core";
+import { crewByJob, crewWriters, extractYear, OmdbApiError } from "@showtime/core";
+import { NA, type OmdbMovieDetails } from "@showtime/core";
 import { requireAtLeastOne, resolveMovieAcrossSources } from "./helpers/resolvers.js";
 
 export const getMovieTool = defineTool({
@@ -30,26 +30,38 @@ export const getMovieTool = defineTool({
     const finalTmdbId = resolved.tmdbId;
     let tmdbDetails = resolved.tmdbDetails;
 
+    // OMDB enriches with ratings, box office and awards but is not a hard
+    // dependency: a movie OMDB has no record of (some TMDB titles lack an IMDb
+    // id entirely) or a temporary OMDB outage degrades to TMDB-only details
+    // instead of an error. `auth` and `transient` failures still throw, since
+    // they are worth surfacing loudly.
+    let omdbUnavailable: string | undefined;
+    const degradeOmdbError = (error: unknown): undefined => {
+      if (error instanceof OmdbApiError && error.kind === "not_found") return undefined;
+      if (error instanceof OmdbApiError && error.kind === "rate_limited") {
+        omdbUnavailable =
+          "OMDB data (ratings, box office, awards) is temporarily unavailable: daily request limit reached";
+        return undefined;
+      }
+      throw error;
+    };
+
     let omdbResult;
     if (finalImdbId) {
-      omdbResult = await omdb.getById({ imdbId: finalImdbId, plot });
+      omdbResult = await omdb.getById({ imdbId: finalImdbId, plot }).catch(degradeOmdbError);
     } else if (title) {
-      omdbResult = await omdb.getByTitle({
-        title,
-        type: "movie",
-        year,
-        plot,
-      });
-      finalImdbId = omdbResult.imdbID;
+      omdbResult = await omdb
+        .getByTitle({ title, type: "movie", year, plot })
+        .catch(degradeOmdbError);
+      finalImdbId = omdbResult?.imdbID;
     }
 
-    if (!omdbResult || omdbResult.Type !== "movie") {
+    if (omdbResult && omdbResult.Type !== "movie") {
       throw new Error(
-        omdbResult
-          ? `The result is a ${omdbResult.Type}, not a movie. Use the appropriate tool for ${omdbResult.Type}.`
-          : "Movie not found",
+        `The result is a ${omdbResult.Type}, not a movie. Use the appropriate tool for ${omdbResult.Type}.`,
       );
     }
+    const omdbMovie: OmdbMovieDetails | undefined = omdbResult;
 
     let tmdbCredits;
 
@@ -65,48 +77,54 @@ export const getMovieTool = defineTool({
       }
     }
 
+    // Only when neither source knows the movie is it genuinely not found.
+    if (!omdbMovie && !tmdbDetails) {
+      throw new Error("Movie not found");
+    }
+
     const output: Record<string, unknown> = {
-      // Basic info (OMDB)
-      title: omdbResult.Title,
-      year: omdbResult.Year,
-      rated: omdbResult.Rated,
-      released: omdbResult.Released,
-      runtime: omdbResult.Runtime,
-      genre: omdbResult.Genre,
-      plot: omdbResult.Plot,
-      language: omdbResult.Language,
-      country: omdbResult.Country,
+      // Basic info (OMDB, falling back to TMDB when OMDB has no record)
+      title: omdbMovie?.Title ?? tmdbDetails?.title,
+      year: omdbMovie?.Year ?? (tmdbDetails ? extractYear(tmdbDetails.release_date) : undefined),
+      rated: omdbMovie?.Rated,
+      released: omdbMovie?.Released ?? tmdbDetails?.release_date,
+      runtime:
+        omdbMovie?.Runtime ?? (tmdbDetails?.runtime ? `${tmdbDetails.runtime} min` : undefined),
+      genre: omdbMovie?.Genre,
+      plot: omdbMovie?.Plot ?? tmdbDetails?.overview,
+      language: omdbMovie?.Language,
+      country: omdbMovie?.Country,
 
       // IDs
-      imdbId: omdbResult.imdbID,
+      imdbId: omdbMovie?.imdbID ?? finalImdbId,
       tmdbId: tmdbDetails?.id,
 
       // Ratings (OMDB - aggregated from multiple sources)
-      ratings: omdbResult.Ratings,
-      metascore: omdbResult.Metascore,
-      imdbRating: omdbResult.imdbRating,
-      imdbVotes: omdbResult.imdbVotes,
+      ratings: omdbMovie?.Ratings,
+      metascore: omdbMovie?.Metascore,
+      imdbRating: omdbMovie?.imdbRating,
+      imdbVotes: omdbMovie?.imdbVotes,
       tmdbRating: tmdbDetails?.vote_average,
       tmdbVoteCount: tmdbDetails?.vote_count,
 
       // Box office & Awards (OMDB)
-      boxOffice: omdbResult.BoxOffice,
-      awards: omdbResult.Awards,
+      boxOffice: omdbMovie?.BoxOffice,
+      awards: omdbMovie?.Awards,
 
       // Budget & Revenue (TMDB)
       budget: tmdbDetails?.budget,
       revenue: tmdbDetails?.revenue,
 
       // Basic credits (OMDB)
-      director: omdbResult.Director,
-      writer: omdbResult.Writer,
-      actors: omdbResult.Actors,
+      director: omdbMovie?.Director,
+      writer: omdbMovie?.Writer,
+      actors: omdbMovie?.Actors,
 
       // Images (TMDB - higher quality)
       posterUrl: tmdbDetails
         ? tmdb.getImageUrl(tmdbDetails.poster_path, "w500")
-        : omdbResult.Poster !== NA
-          ? omdbResult.Poster
+        : omdbMovie && omdbMovie.Poster !== NA
+          ? omdbMovie.Poster
           : null,
       backdropUrl: tmdbDetails ? tmdb.getImageUrl(tmdbDetails.backdrop_path, "w1280") : null,
 
@@ -116,6 +134,10 @@ export const getMovieTool = defineTool({
       genres: tmdbDetails?.genres.map((g) => g.name),
       productionCompanies: tmdbDetails?.production_companies.map((c) => c.name),
     };
+
+    if (omdbUnavailable) {
+      output.omdbNote = omdbUnavailable;
+    }
 
     if (tmdbCredits) {
       output.cast = tmdbCredits.cast.slice(0, 10).map((member) => ({
