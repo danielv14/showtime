@@ -7,6 +7,9 @@ export const TMDB_MAX_PAGES = 500;
 /** OMDB returns 10 results per page */
 export const OMDB_RESULTS_PER_PAGE = 10;
 
+/** OMDB serves at most 100 pages regardless of how many results a search has */
+export const OMDB_MAX_PAGES = 100;
+
 /** Cap total pages to TMDB's maximum allowed value */
 export const capTotalPages = (totalPages: number): number => Math.min(totalPages, TMDB_MAX_PAGES);
 
