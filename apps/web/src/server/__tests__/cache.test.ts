@@ -16,9 +16,15 @@ describe("cached", () => {
     kv.get.mockReset();
     kv.put.mockReset();
     setCache(kv);
-    // Silence (and let us assert) the structured logs the cache emits.
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    vi.spyOn(console, "info").mockImplementation(() => {});
+    // Silence (and let us assert) the structured logs the cache emits. The
+    // spies survive across tests in this file, so clear their call history to
+    // keep per-test call assertions isolated.
+    vi.spyOn(console, "warn")
+      .mockImplementation(() => {})
+      .mockClear();
+    vi.spyOn(console, "info")
+      .mockImplementation(() => {})
+      .mockClear();
   });
 
   it("returns the cached value on a hit without calling fetchFn", async () => {
@@ -72,5 +78,48 @@ describe("cached", () => {
     expect(result).toBe("fresh");
     expect(kv.get).not.toHaveBeenCalled();
     expect(kv.put).not.toHaveBeenCalled();
+  });
+
+  it("caches a degraded value under the short degraded TTL and logs it", async () => {
+    kv.get.mockResolvedValue(null);
+    kv.put.mockResolvedValue(undefined);
+
+    const result = await cached("k", TTL.day, async () => "partial", {
+      isDegraded: () => true,
+    });
+
+    expect(result).toBe("partial");
+    expect(kv.put).toHaveBeenCalledWith(expect.any(String), JSON.stringify("partial"), {
+      expirationTtl: TTL.hour,
+    });
+    expect(console.info).toHaveBeenCalledTimes(1);
+  });
+
+  it("respects a custom degradedTtlSeconds for a degraded value", async () => {
+    kv.get.mockResolvedValue(null);
+    kv.put.mockResolvedValue(undefined);
+
+    await cached("k", TTL.day, async () => "partial", {
+      isDegraded: () => true,
+      degradedTtlSeconds: 120,
+    });
+
+    expect(kv.put).toHaveBeenCalledWith(expect.any(String), expect.any(String), {
+      expirationTtl: 120,
+    });
+  });
+
+  it("uses the normal TTL when isDegraded returns false", async () => {
+    kv.get.mockResolvedValue(null);
+    kv.put.mockResolvedValue(undefined);
+
+    await cached("k", TTL.day, async () => "complete", {
+      isDegraded: () => false,
+    });
+
+    expect(kv.put).toHaveBeenCalledWith(expect.any(String), expect.any(String), {
+      expirationTtl: TTL.day,
+    });
+    expect(console.info).not.toHaveBeenCalled();
   });
 });

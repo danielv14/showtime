@@ -142,6 +142,13 @@ export interface CollectionSummary {
  */
 export type MediaRatingsStatus = "ok" | "rate_limited" | "unavailable";
 
+/**
+ * The movie/TV detail shape as it is cached in KV. Changing this shape (or any
+ * shape it nests) means stale entries deserialize into the old shape, where a
+ * field typed non-optional here can arrive `undefined` at runtime. Either make
+ * the new field optional with a guard at every consumer, or bump
+ * `CACHE_VERSION` in `cache.ts` so old entries are ignored.
+ */
 export interface MediaDetail {
   id: number;
   mediaType: "movie" | "tv";
