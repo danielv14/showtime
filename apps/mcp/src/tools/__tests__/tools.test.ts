@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vite-plus/test";
+import { OmdbApiError } from "@showtime/core";
 import type { TmdbClient, OmdbClient } from "@showtime/core";
 import { searchMoviesTool } from "../search-movies.js";
 import { getNowPlayingTool } from "../get-now-playing.js";
@@ -201,6 +202,110 @@ describe("get_movie (hybrid OMDB + TMDB)", () => {
     expect(response.isError).toBe(true);
     expect(response.content[0]?.text).toContain("At least one of");
     expect(response.content[0]?.text).toContain("getting movie details");
+  });
+
+  // Fake TMDB details for the degraded-OMDB paths below.
+  const tmdbOnlyDetails = {
+    getMovieDetails: async (id: number) =>
+      ({
+        id,
+        title: "TMDB Only",
+        imdb_id: "tt0000001",
+        release_date: "2020-05-01",
+        runtime: 101,
+        poster_path: "/poster.jpg",
+        backdrop_path: null,
+        vote_average: 7.1,
+        vote_count: 1200,
+        budget: 0,
+        revenue: 0,
+        tagline: "",
+        overview: "A TMDB-sourced plot.",
+        genres: [{ id: 18, name: "Drama" }],
+        production_companies: [],
+      }) as unknown as Awaited<ReturnType<TmdbClient["getMovieDetails"]>>,
+    getMovieCredits: async () =>
+      ({ id: 1, cast: [], crew: [] }) as unknown as Awaited<
+        ReturnType<TmdbClient["getMovieCredits"]>
+      >,
+  };
+
+  it("degrades to TMDB-only details when OMDB has no record", async () => {
+    const tool = registerTestTool(
+      getMovieTool,
+      createFakeClients({
+        tmdb: tmdbOnlyDetails,
+        omdb: {
+          getById: async () => {
+            throw new OmdbApiError("Movie not found!", "not_found");
+          },
+        },
+      }),
+    );
+
+    const payload = parseSuccess(await tool.invoke({ tmdbId: 42 })) as {
+      title: string;
+      year: string;
+      runtime: string;
+      plot: string;
+      imdbRating?: string;
+      omdbNote?: string;
+    };
+
+    expect(payload.title).toBe("TMDB Only");
+    expect(payload.year).toBe("2020");
+    expect(payload.runtime).toBe("101 min");
+    expect(payload.plot).toBe("A TMDB-sourced plot.");
+    expect(payload.imdbRating).toBeUndefined();
+    expect(payload.omdbNote).toBeUndefined();
+  });
+
+  it("notes the OMDB unavailability when rate-limited but TMDB resolves", async () => {
+    const tool = registerTestTool(
+      getMovieTool,
+      createFakeClients({
+        tmdb: tmdbOnlyDetails,
+        omdb: {
+          getById: async () => {
+            throw new OmdbApiError("OMDB daily request limit reached", "rate_limited");
+          },
+        },
+      }),
+    );
+
+    const payload = parseSuccess(await tool.invoke({ tmdbId: 42 })) as { omdbNote?: string };
+
+    expect(payload.omdbNote).toContain("temporarily unavailable");
+  });
+
+  it("classifies a rate-limited miss as temporary when nothing resolves", async () => {
+    const tool = registerTestTool(
+      getMovieTool,
+      createFakeClients({
+        tmdb: {
+          searchMovies: async () =>
+            ({
+              page: 1,
+              results: [],
+              total_pages: 0,
+              total_results: 0,
+            }) as Awaited<ReturnType<TmdbClient["searchMovies"]>>,
+        },
+        omdb: {
+          getByTitle: async () => {
+            throw new OmdbApiError("OMDB daily request limit reached", "rate_limited");
+          },
+        },
+      }),
+    );
+
+    const response = await tool.invoke({ title: "Obscure Movie" });
+
+    expect(response.isError).toBe(true);
+    // The rate limit must surface as temporary (retry later), not as a
+    // permanent "Movie not found".
+    expect(response.content[0]?.text).toContain("retry later");
+    expect(response.content[0]?.text).not.toContain("Movie not found");
   });
 });
 

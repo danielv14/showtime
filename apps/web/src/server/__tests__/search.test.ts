@@ -148,14 +148,8 @@ const PERSON: TmdbPersonSearchResult = {
 };
 
 const MULTI: TmdbMultiSearchResult[] = [
-  { id: 603, media_type: "movie", title: "The Matrix", vote_average: 8.2 },
-  {
-    id: 287,
-    media_type: "person",
-    name: "Brad Pitt",
-    known_for_department: "Acting",
-    known_for: [],
-  },
+  { ...MOVIE, media_type: "movie" },
+  { ...PERSON, media_type: "person" },
 ];
 
 interface RecordedCall {

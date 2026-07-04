@@ -2,6 +2,7 @@ import type { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { OmdbClient } from "@showtime/core";
 import type { TmdbClient } from "@showtime/core";
+import { OMDB_MAX_PAGES } from "@showtime/core";
 import {
   createSuccessResponse,
   createErrorResponse,
@@ -69,8 +70,9 @@ export const paginatedResult = (
 /**
  * Wrap a handler payload that carries OMDB pagination metadata. OMDB reports a
  * total count and a fixed page size rather than a page count, so this adapts
- * those into the same normalised {@link Pagination}; the runner caps and names
- * the fields exactly as it does for TMDB.
+ * those into the same normalised {@link Pagination}. `totalPages` is capped at
+ * OMDB's own 100-page ceiling here, so the advertised count never exceeds what
+ * the tools' page params accept; the runner's TMDB-level cap then no-ops.
  */
 export const omdbPaginatedResult = (
   args: { page: number; totalResults: number; resultsPerPage: number },
@@ -79,7 +81,7 @@ export const omdbPaginatedResult = (
   [PAGINATED]: true,
   pagination: {
     page: args.page,
-    totalPages: Math.ceil(args.totalResults / args.resultsPerPage),
+    totalPages: Math.min(Math.ceil(args.totalResults / args.resultsPerPage), OMDB_MAX_PAGES),
     totalResults: args.totalResults,
   },
   data,

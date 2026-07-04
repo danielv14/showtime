@@ -39,8 +39,17 @@ describe("lifespan", () => {
 });
 
 describe("formatAirDate", () => {
-  it("formats an OMDB 'DD Mon YYYY' air date", () => {
-    expect(formatAirDate("20 Jan 2008")).toMatch(/2008/);
+  it("formats the season endpoint's ISO air date as a fixed en-US string", () => {
+    expect(formatAirDate("2008-01-20")).toBe("Jan 20, 2008");
+  });
+
+  it("formats an OMDB 'DD Mon YYYY' air date as a fixed en-US string", () => {
+    expect(formatAirDate("20 Jan 2008")).toBe("Jan 20, 2008");
+  });
+
+  it("renders the same day regardless of timezone (pinned to UTC)", () => {
+    expect(formatAirDate("2020-01-01")).toBe("Jan 1, 2020");
+    expect(formatAirDate("31 Dec 2019")).toBe("Dec 31, 2019");
   });
 
   it("passes an unparseable air date through unchanged", () => {

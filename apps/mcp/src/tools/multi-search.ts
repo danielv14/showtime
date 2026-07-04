@@ -1,9 +1,5 @@
 import { z } from "zod";
-import type {
-  TmdbMultiSearchResult,
-  TmdbMovieSearchResult,
-  TmdbTvSearchResult,
-} from "@showtime/core";
+import type { TmdbMultiSearchResult } from "@showtime/core";
 import { defineTool, paginatedResult } from "./define-tool.js";
 import { formatTmdbMovieResult, formatTmdbTvResult } from "@showtime/core";
 import { pageParam } from "./helpers/params.js";
@@ -18,27 +14,23 @@ const formatMultiSearchResult = (
   };
 
   if (result.media_type === "movie") {
-    return {
-      ...base,
-      ...formatTmdbMovieResult(result as unknown as TmdbMovieSearchResult, getImageUrl),
-    };
+    return { ...base, ...formatTmdbMovieResult(result, getImageUrl) };
   }
 
   if (result.media_type === "tv") {
-    return {
-      ...base,
-      ...formatTmdbTvResult(result as unknown as TmdbTvSearchResult, getImageUrl),
-    };
+    return { ...base, ...formatTmdbTvResult(result, getImageUrl) };
   }
 
-  // Person
+  // Person. The union types known_for/profile_path as required, but that is a
+  // wire-contract assumption (TMDB omits known_for on some person payloads),
+  // so degrade per field rather than crashing the whole search on one entry.
   return {
     ...base,
     name: result.name,
     knownFor: result.known_for_department,
     profileImageUrl: getImageUrl(result.profile_path ?? null, "w185"),
-    knownForTitles: result.known_for
-      ?.slice(0, 3)
+    knownForTitles: (result.known_for ?? [])
+      .slice(0, 3)
       .map((m) => m.title ?? m.name)
       .filter(Boolean),
   };

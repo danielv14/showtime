@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vite-plus/test";
-import { createOmdbClient, OmdbApiError } from "../client.js";
+import { createOmdbClient, OmdbApiError, OMDB_MAX_SEASONS } from "../client.js";
 import {
   createFakeHttpClient,
   failWith,
@@ -118,35 +118,107 @@ describe("createOmdbClient through a fake HttpClient", () => {
   });
 
   describe("getAllEpisodes", () => {
-    it("skips a season fetch that fails rather than failing the whole series", async () => {
+    const seasonResponse = (season: unknown, totalSeasons: string) => ({
+      Title: "Show",
+      Season: String(season),
+      totalSeasons,
+      Episodes: [],
+      Response: "True",
+    });
+
+    it("skips a season OMDB answers 'not found' for rather than failing the whole series", async () => {
       const responder = (request: RecordedRequest): unknown => {
         const season = request.searchParams?.Season;
         // The details lookup (no Season param) reports a three-season series.
         if (season === undefined) {
           return { Title: "Show", Type: "series", totalSeasons: "3", Response: "True" };
         }
-        // Season 2 is a gap: simulate a transport failure for it.
+        // Season 2 is a gap: OMDB answers it with a wire-level "not found".
         if (season === 2) {
-          throw failWith(404)(request);
+          return { Response: "False", Error: "Series or season not found!" };
         }
-        return {
-          Title: "Show",
-          Season: String(season),
-          totalSeasons: "3",
-          Episodes: [],
-          Response: "True",
-        };
+        return seasonResponse(season, "3");
       };
       const fake = createFakeHttpClient(responder);
       const client = createOmdbClient("omdb-key", fake);
 
-      const seasons = await client.getAllEpisodes({ seriesId: "tt-series" });
+      const result = await client.getAllEpisodes({ seriesId: "tt-series" });
 
-      // Seasons 1 and 3 survive; the failed season 2 is skipped, not fatal.
-      expect(seasons.map((season) => season.Season)).toEqual(["1", "3"]);
+      // Seasons 1 and 3 survive; the gap season 2 is skipped, not fatal, and a
+      // permanent gap does not mark the result incomplete.
+      expect(result.seasons.map((season) => season.Season)).toEqual(["1", "3"]);
+      expect(result.incomplete).toBe(false);
+      expect(result.truncated).toBe(false);
     });
 
-    it("returns an empty array for a non-series title", async () => {
+    it("skips a transiently failing season and flags the result incomplete", async () => {
+      const responder = (request: RecordedRequest): unknown => {
+        const season = request.searchParams?.Season;
+        if (season === undefined) {
+          return { Title: "Show", Type: "series", totalSeasons: "3", Response: "True" };
+        }
+        // Season 2 hits a one-off upstream fault.
+        if (season === 2) {
+          throw failWith(500)(request);
+        }
+        return seasonResponse(season, "3");
+      };
+      const fake = createFakeHttpClient(responder);
+      const client = createOmdbClient("omdb-key", fake);
+
+      const result = await client.getAllEpisodes({ seriesId: "tt-series" });
+
+      expect(result.seasons.map((season) => season.Season)).toEqual(["1", "3"]);
+      expect(result.incomplete).toBe(true);
+    });
+
+    it("fails the whole call when a season fetch is rate-limited, instead of truncating", async () => {
+      const responder = (request: RecordedRequest): unknown => {
+        const season = request.searchParams?.Season;
+        if (season === undefined) {
+          return { Title: "Show", Type: "series", totalSeasons: "3", Response: "True" };
+        }
+        // The daily quota burns out mid-series.
+        if (season === 2) {
+          throw failWith(
+            401,
+            false,
+            JSON.stringify({ Response: "False", Error: "Request limit reached!" }),
+          )(request);
+        }
+        return seasonResponse(season, "3");
+      };
+      const fake = createFakeHttpClient(responder);
+      const client = createOmdbClient("omdb-key", fake);
+
+      const error = await client
+        .getAllEpisodes({ seriesId: "tt-series" })
+        .catch((thrown: unknown) => thrown);
+
+      expect(error).toBeInstanceOf(OmdbApiError);
+      expect((error as OmdbApiError).kind).toBe("rate_limited");
+    });
+
+    it("caps the season fan-out at OMDB_MAX_SEASONS and flags the truncation", async () => {
+      const responder = (request: RecordedRequest): unknown => {
+        const season = request.searchParams?.Season;
+        if (season === undefined) {
+          return { Title: "Show", Type: "series", totalSeasons: "40", Response: "True" };
+        }
+        return seasonResponse(season, "40");
+      };
+      const fake = createFakeHttpClient(responder);
+      const client = createOmdbClient("omdb-key", fake);
+
+      const result = await client.getAllEpisodes({ seriesId: "tt-series" });
+
+      expect(result.seasons).toHaveLength(OMDB_MAX_SEASONS);
+      expect(result.truncated).toBe(true);
+      // One details lookup plus one request per capped season, no more.
+      expect(fake.requests).toHaveLength(1 + OMDB_MAX_SEASONS);
+    });
+
+    it("returns no seasons for a non-series title", async () => {
       const fake = createFakeHttpClient(() => ({
         Title: "Dune",
         Type: "movie",
@@ -154,9 +226,9 @@ describe("createOmdbClient through a fake HttpClient", () => {
       }));
       const client = createOmdbClient("omdb-key", fake);
 
-      const seasons = await client.getAllEpisodes({ seriesId: "tt-movie" });
+      const result = await client.getAllEpisodes({ seriesId: "tt-movie" });
 
-      expect(seasons).toEqual([]);
+      expect(result).toEqual({ seasons: [], truncated: false, incomplete: false });
     });
   });
 });
