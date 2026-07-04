@@ -4,6 +4,14 @@ import { crewByJob, crewWriters, extractYear, OmdbApiError } from "@showtime/cor
 import { NA, type OmdbMovieDetails } from "@showtime/core";
 import { requireAtLeastOne, resolveMovieAcrossSources } from "./helpers/resolvers.js";
 
+/**
+ * Prefer an OMDB field unless it is absent or the "N/A" sentinel OMDB uses for
+ * missing values, so the TMDB fallback engages for field-level gaps too, not
+ * only when the whole OMDB record is missing.
+ */
+const omdbOr = <T>(value: string | undefined, fallback: T): string | T =>
+  value !== undefined && value !== NA ? value : fallback;
+
 export const getMovieTool = defineTool({
   name: "get_movie",
   title: "Get Movie Details",
@@ -36,11 +44,13 @@ export const getMovieTool = defineTool({
     // instead of an error. `auth` and `transient` failures still throw, since
     // they are worth surfacing loudly.
     let omdbUnavailable: string | undefined;
+    let omdbError: OmdbApiError | undefined;
     const degradeOmdbError = (error: unknown): undefined => {
       if (error instanceof OmdbApiError && error.kind === "not_found") return undefined;
       if (error instanceof OmdbApiError && error.kind === "rate_limited") {
         omdbUnavailable =
           "OMDB data (ratings, box office, awards) is temporarily unavailable: daily request limit reached";
+        omdbError = error;
         return undefined;
       }
       throw error;
@@ -77,21 +87,31 @@ export const getMovieTool = defineTool({
       }
     }
 
-    // Only when neither source knows the movie is it genuinely not found.
+    // Only when neither source knows the movie is it genuinely not found. If
+    // OMDB was rate-limited we cannot know whether the movie exists, so the
+    // classified error is rethrown and the client is told to retry later
+    // instead of being told a permanent "not found".
     if (!omdbMovie && !tmdbDetails) {
+      if (omdbError) throw omdbError;
       throw new Error("Movie not found");
     }
 
     const output: Record<string, unknown> = {
-      // Basic info (OMDB, falling back to TMDB when OMDB has no record)
-      title: omdbMovie?.Title ?? tmdbDetails?.title,
-      year: omdbMovie?.Year ?? (tmdbDetails ? extractYear(tmdbDetails.release_date) : undefined),
+      // Basic info (OMDB, falling back to TMDB when OMDB has no record or
+      // answers "N/A" for the field)
+      title: omdbOr(omdbMovie?.Title, tmdbDetails?.title),
+      year: omdbOr(
+        omdbMovie?.Year,
+        tmdbDetails ? extractYear(tmdbDetails.release_date) : undefined,
+      ),
       rated: omdbMovie?.Rated,
-      released: omdbMovie?.Released ?? tmdbDetails?.release_date,
-      runtime:
-        omdbMovie?.Runtime ?? (tmdbDetails?.runtime ? `${tmdbDetails.runtime} min` : undefined),
+      released: omdbOr(omdbMovie?.Released, tmdbDetails?.release_date),
+      runtime: omdbOr(
+        omdbMovie?.Runtime,
+        tmdbDetails?.runtime ? `${tmdbDetails.runtime} min` : undefined,
+      ),
       genre: omdbMovie?.Genre,
-      plot: omdbMovie?.Plot ?? tmdbDetails?.overview,
+      plot: omdbOr(omdbMovie?.Plot, tmdbDetails?.overview),
       language: omdbMovie?.Language,
       country: omdbMovie?.Country,
 
