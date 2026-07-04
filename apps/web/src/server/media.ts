@@ -119,6 +119,24 @@ export const omdbCatch =
   };
 
 /**
+ * Source list for a detail page's "Similar" row. TMDB recommendations are
+ * usually higher quality than /similar, so the fallback fetch only runs when
+ * there are no recommendations for the title. `fallbackFailed` tells the
+ * caller the fallback fetch itself failed (degraded to null), so the payload
+ * can be flagged degraded instead of caching an empty row for a full day.
+ */
+const similarWithFallback = async <T>(
+  recommendations: { results: T[] } | null,
+  fetchFallback: () => Promise<{ results: T[] } | null>,
+): Promise<{ results: T[]; fallbackFailed: boolean }> => {
+  if (recommendations?.results?.length) {
+    return { results: recommendations.results, fallbackFailed: false };
+  }
+  const fallback = await fetchFallback();
+  return { results: fallback?.results ?? [], fallbackFailed: fallback === null };
+};
+
+/**
  * Rethrow a TMDB "no such id" as the router's `notFound()`, so a well-formed
  * slug for a nonexistent id renders the 404 page instead of the error page.
  * Thrown here in the server function (rather than caught in each route loader)
@@ -286,16 +304,11 @@ export const getMovieDetail = createServerFn({ method: "GET" })
             )
           : null;
         const { ratings, awards } = extractOmdbRatings(omdbData);
-        // Recommendations are usually higher quality than /similar; fall back to
-        // /similar only when TMDB has no recommendations for this title.
-        const similarSource = recommendations?.results?.length
-          ? recommendations.results
-          : ((
-              await tmdb
-                .getSimilarMovies(id)
-                .catch(logUpstreamFailure("tmdb.getSimilarMovies", { id }))
-            )?.results ?? []);
-        const similar = rankSimilar(similarSource.map(fromMovie));
+        const similarSource = await similarWithFallback(recommendations, () =>
+          tmdb.getSimilarMovies(id).catch(logUpstreamFailure("tmdb.getSimilarMovies", { id })),
+        );
+        if (similarSource.fallbackFailed) tmdbIncomplete = true;
+        const similar = rankSimilar(similarSource.results.map(fromMovie));
         return shapeMovie(
           details,
           credits,
@@ -375,11 +388,11 @@ export const getTvDetail = createServerFn({ method: "GET" })
             }),
           );
         const { ratings, awards } = extractOmdbRatings(omdbData);
-        const similarSource = recommendations?.results?.length
-          ? recommendations.results
-          : ((await tmdb.getSimilarTv(id).catch(logUpstreamFailure("tmdb.getSimilarTv", { id })))
-              ?.results ?? []);
-        const similar = rankSimilar(similarSource.map(fromTv));
+        const similarSource = await similarWithFallback(recommendations, () =>
+          tmdb.getSimilarTv(id).catch(logUpstreamFailure("tmdb.getSimilarTv", { id })),
+        );
+        if (similarSource.fallbackFailed) tmdbIncomplete = true;
+        const similar = rankSimilar(similarSource.results.map(fromTv));
         return shapeTv(
           details,
           credits,
@@ -416,29 +429,37 @@ export const getPersonDetail = createServerFn({ method: "GET" })
 /**
  * Per-episode IMDb ratings across all seasons, for the heatmap. This is the
  * heaviest OMDB consumer (one call per season), so it carries the longest TTL.
- * The validator enforces the IMDb id format: this server fn is a POST target
- * anyone can hit directly, and each valid series id fans out to one OMDB call
- * per season, so arbitrary input must not be able to drive that fan-out.
- * Partial results cannot be cached here: core's `getAllEpisodes` fails the
- * whole call on any non-"not found" season error, so a rate-limited fetch
- * throws (nothing is stored) rather than freezing a truncated heatmap for a
- * week.
+ * The validator enforces the IMDb id format: server fns are HTTP endpoints
+ * anyone can invoke directly, and each valid series id fans out to one OMDB
+ * call per season, so arbitrary input must not be able to drive that fan-out.
+ * A rate-limited fetch fails the whole call in core (nothing is stored), and a
+ * result missing seasons from a transient blip is cached under the short
+ * degraded TTL, so a partial heatmap is never frozen for a week.
  */
 export const getEpisodeRatings = createServerFn({ method: "GET" })
   .validator((imdbId: string) => {
-    if (!/^tt\d{7,8}$/.test(imdbId)) {
+    if (!/^tt\d{7,10}$/.test(imdbId)) {
       throw new Error("Invalid IMDb series id");
     }
     return imdbId;
   })
-  .handler(
-    async ({ data: imdbId }): Promise<EpisodeRatingsData> =>
-      cached(`episodes:${imdbId}`, TTL.week, async () => {
+  .handler(async ({ data: imdbId }): Promise<EpisodeRatingsData> => {
+    // Transient season-fetch failures surface via `incomplete`. A result
+    // truncated by core's season cap is deterministic (a refetch returns the
+    // same slice), so truncation alone does not shorten the TTL.
+    let incomplete = false;
+    return cached(
+      `episodes:${imdbId}`,
+      TTL.week,
+      async () => {
         const omdb = getOmdb();
-        const seasons = await omdb.getAllEpisodes({ seriesId: imdbId });
-        return shapeEpisodeRatings(seasons);
-      }),
-  );
+        const result = await omdb.getAllEpisodes({ seriesId: imdbId });
+        incomplete = result.incomplete;
+        return shapeEpisodeRatings(result.seasons);
+      },
+      { isDegraded: () => incomplete },
+    );
+  });
 
 /**
  * The episode-ratings payload as the TV detail route hands it to the UI.
@@ -467,7 +488,23 @@ export interface EpisodeDetailArgs {
  * held for a week, matching the ratings TTL.
  */
 export const getEpisodeDetail = createServerFn({ method: "GET" })
-  .validator((args: EpisodeDetailArgs) => args)
+  .validator((args: EpisodeDetailArgs) => {
+    // Same hardening as getEpisodeRatings: the types are erased at runtime, so
+    // reject anything but plain integers before they reach the TMDB request
+    // path and the KV cache key (season 0 is real: specials).
+    const { tvId, season, episode } = args;
+    if (
+      !Number.isInteger(tvId) ||
+      tvId <= 0 ||
+      !Number.isInteger(season) ||
+      season < 0 ||
+      !Number.isInteger(episode) ||
+      episode <= 0
+    ) {
+      throw new Error("Invalid episode reference");
+    }
+    return { tvId, season, episode };
+  })
   .handler(
     async ({ data: { tvId, season, episode } }): Promise<EpisodeDetail> =>
       cached(`episode:${tvId}:${season}:${episode}`, TTL.week, async () => {
