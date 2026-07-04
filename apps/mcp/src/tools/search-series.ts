@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineTool, omdbPaginatedResult } from "./define-tool.js";
-import { OMDB_RESULTS_PER_PAGE, OmdbApiError } from "@showtime/core";
+import { OMDB_MAX_PAGES, OMDB_RESULTS_PER_PAGE, OmdbApiError } from "@showtime/core";
 
 export const searchSeriesTool = defineTool({
   name: "search_series",
@@ -13,9 +13,9 @@ export const searchSeriesTool = defineTool({
     page: z
       .number()
       .min(1)
-      .max(100)
+      .max(OMDB_MAX_PAGES)
       .optional()
-      .describe("Page number for pagination (1-100, 10 results per page)"),
+      .describe(`Page number for pagination (1-${OMDB_MAX_PAGES}, 10 results per page)`),
   },
   handler: async ({ query, year, page }, { omdb }) => {
     const currentPage = page ?? 1;
