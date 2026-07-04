@@ -21,13 +21,15 @@ const formatMultiSearchResult = (
     return { ...base, ...formatTmdbTvResult(result, getImageUrl) };
   }
 
-  // Person
+  // Person. The union types known_for/profile_path as required, but that is a
+  // wire-contract assumption (TMDB omits known_for on some person payloads),
+  // so degrade per field rather than crashing the whole search on one entry.
   return {
     ...base,
     name: result.name,
     knownFor: result.known_for_department,
-    profileImageUrl: getImageUrl(result.profile_path, "w185"),
-    knownForTitles: result.known_for
+    profileImageUrl: getImageUrl(result.profile_path ?? null, "w185"),
+    knownForTitles: (result.known_for ?? [])
       .slice(0, 3)
       .map((m) => m.title ?? m.name)
       .filter(Boolean),
