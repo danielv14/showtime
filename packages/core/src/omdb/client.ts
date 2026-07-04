@@ -82,6 +82,23 @@ export interface GetAllEpisodesOptions {
 export const OMDB_MAX_SEASONS = 30;
 
 /**
+ * Result of `getAllEpisodes`: the seasons OMDB served plus signals about what
+ * is missing, so a partial result is never mistaken for the complete series.
+ *
+ * - `truncated`: the series has more seasons than `OMDB_MAX_SEASONS` and the
+ *   tail was never requested. Deterministic; a refetch returns the same slice,
+ *   so consumers can cache it normally but should surface the truncation.
+ * - `incomplete`: at least one season fetch failed transiently and was
+ *   skipped. Retryable; consumers should avoid caching the partial result for
+ *   long.
+ */
+export interface OmdbAllEpisodes {
+  seasons: OmdbSeasonResponse[];
+  truncated: boolean;
+  incomplete: boolean;
+}
+
+/**
  * Parse OMDB's `totalSeasons` string into a season count. OMDB returns "N/A"
  * for absent fields, which would otherwise become NaN; treat any non-positive
  * or non-numeric value as 0 seasons.
@@ -242,29 +259,40 @@ export const createOmdbClient = (
     return request<OmdbSeasonResponse>(searchParams);
   };
 
-  const getAllEpisodes = async (options: GetAllEpisodesOptions): Promise<OmdbSeasonResponse[]> => {
+  const getAllEpisodes = async (options: GetAllEpisodesOptions): Promise<OmdbAllEpisodes> => {
     const details = await getById({
       imdbId: options.seriesId,
     });
     if (details.Type !== "series") {
-      return [];
+      return { seasons: [], truncated: false, incomplete: false };
     }
-    const totalSeasons = Math.min(parseTotalSeasons(details.totalSeasons), OMDB_MAX_SEASONS);
+    const reportedSeasons = parseTotalSeasons(details.totalSeasons);
+    const totalSeasons = Math.min(reportedSeasons, OMDB_MAX_SEASONS);
 
-    // Some series have gaps where a season lookup answers "not found"; skip
-    // those rather than failing the whole series. Every other failure
-    // (rate_limited, auth, transient) rethrows and fails the call, so a result
-    // truncated by a mid-series quota exhaustion is never mistaken for a
-    // complete, genuinely short series.
+    // Per-season failure policy. A "not found" answer is a permanent gap in
+    // the series and is skipped silently. A transient fault (timeout, 5xx)
+    // skips the season but flags the result incomplete, so one blip costs one
+    // season rather than the whole call. rate_limited and auth are systematic
+    // (every remaining call fails the same way), so they fail the whole call
+    // and a quota-truncated result is never mistaken for a complete series.
+    let incomplete = false;
     const seasonPromises = Array.from({ length: totalSeasons }, (_, index) =>
       getSeason({ seriesId: options.seriesId, season: index + 1 }).catch((error: unknown) => {
         if (error instanceof OmdbApiError && error.kind === "not_found") return null;
+        if (error instanceof OmdbApiError && error.kind === "transient") {
+          incomplete = true;
+          return null;
+        }
         throw error;
       }),
     );
 
     const seasons = await Promise.all(seasonPromises);
-    return seasons.filter((season): season is OmdbSeasonResponse => season !== null);
+    return {
+      seasons: seasons.filter((season): season is OmdbSeasonResponse => season !== null),
+      truncated: reportedSeasons > totalSeasons,
+      incomplete,
+    };
   };
 
   return {
