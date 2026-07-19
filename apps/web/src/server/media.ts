@@ -401,7 +401,10 @@ export const getTvDetail = createServerFn({ method: "GET" })
           ratings,
           awards,
           ratingsStatus,
-          omdbData?.imdbID,
+          // Prefer TMDB's external id (one request, robust when OMDB is
+          // down/rate-limited) and fall back to OMDB's imdbID. Without this the
+          // episode heatmap and IMDb link vanish whenever OMDB is unavailable.
+          details.external_ids?.imdb_id ?? omdbData?.imdbID,
           similar,
           shapeReviews(reviews),
         );

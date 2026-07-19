@@ -274,7 +274,11 @@ export const createTmdbClient = (
   };
 
   const getTvDetails = async (tvId: number): Promise<TmdbTvDetails> => {
-    return request<TmdbTvDetails>(`tv/${tvId}`);
+    // Append external_ids so the series' IMDb id comes back in this one request.
+    // TMDB TV details omit imdb_id from the base payload, unlike movie details.
+    return request<TmdbTvDetails>(`tv/${tvId}`, {
+      searchParams: { append_to_response: "external_ids" },
+    });
   };
 
   const getTvRecommendations = async (
