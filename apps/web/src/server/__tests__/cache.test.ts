@@ -122,4 +122,35 @@ describe("cached", () => {
     });
     expect(console.info).not.toHaveBeenCalled();
   });
+
+  it("coalesces concurrent misses of the same key onto one fetch", async () => {
+    kv.get.mockResolvedValue(null);
+    kv.put.mockResolvedValue(undefined);
+
+    let releaseFetch!: (value: string) => void;
+    const inFlightFetch = new Promise<string>((resolve) => {
+      releaseFetch = resolve;
+    });
+    const fetchFn = vi.fn(() => inFlightFetch);
+
+    // Two callers race on the same cold key. The first becomes the leader and
+    // runs `fetchFn`; the second should join the in-flight fetch rather than
+    // start a second one.
+    const first = cached("k", TTL.hour, fetchFn);
+    const second = cached("k", TTL.hour, fetchFn);
+
+    releaseFetch("fresh");
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+
+    expect(firstResult).toBe("fresh");
+    expect(secondResult).toBe("fresh");
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    // Only the leader writes, so the coalesced fetch costs one KV write, not one
+    // per caller.
+    expect(kv.put).toHaveBeenCalledTimes(1);
+    expect(console.info).toHaveBeenCalledWith(
+      "cache coalesced",
+      expect.objectContaining({ key: expect.stringContaining("k") }),
+    );
+  });
 });
