@@ -79,6 +79,21 @@ describe("createTmdbClient through a fake HttpClient", () => {
     expect(episode.name).toBe("Pilot");
   });
 
+  it("appends external_ids to the tv-details request and parses the imdb_id", async () => {
+    const fake = createFakeHttpClient(() => ({
+      id: 1396,
+      name: "Breaking Bad",
+      external_ids: { imdb_id: "tt0903747" },
+    }));
+    const client = createTmdbClient("test-key", fake);
+
+    const details = await client.getTvDetails(1396);
+
+    expect(fake.requests[0]?.endpoint).toBe("tv/1396");
+    expect(fake.requests[0]?.searchParams).toEqual({ append_to_response: "external_ids" });
+    expect(details.external_ids?.imdb_id).toBe("tt0903747");
+  });
+
   it("surfaces a transport failure as TmdbApiError with statusCode + endpoint", async () => {
     const fake = createFakeHttpClient(failWith(401));
     const client = createTmdbClient("bad-key", fake);

@@ -276,6 +276,24 @@ export interface TmdbTvDetails {
   type: string;
   in_production: boolean;
   created_by: { id: number; name: string; profile_path: string | null }[];
+  // Present only when requested via `append_to_response=external_ids`. TMDB TV
+  // details omit `imdb_id` from the base payload (unlike movie details), so this
+  // is the one-request way to get a series' IMDb id straight from TMDB.
+  external_ids?: TmdbExternalIds;
+}
+
+// External IDs for a title, keyed by provider. `imdb_id` is the one this app
+// reads; the rest are declared so the shape matches what TMDB returns.
+export interface TmdbExternalIds {
+  imdb_id: string | null;
+  freebase_mid?: string | null;
+  freebase_id?: string | null;
+  tvdb_id?: number | null;
+  tvrage_id?: number | null;
+  wikidata_id?: string | null;
+  facebook_id?: string | null;
+  instagram_id?: string | null;
+  twitter_id?: string | null;
 }
 
 // Collection (movie franchise)
