@@ -1,0 +1,22 @@
+# treehouse config for showtime (herdr worktree-as-tab plugin).
+# Same fields as a [repos.X] block in the central plugin config, minus the
+# wrapper and `root`. Keep scalar keys above [[panes]] or TOML reads them as
+# pane keys. Worktrees default to ../showtime-{id}.
+
+# node_modules and secrets are gitignored and don't follow the worktree.
+# wrangler types regenerates apps/web/worker-configuration.d.ts (also gitignored);
+# without it `vp check` fails on cloudflare:workers / KVNamespace in a fresh worktree.
+setup = [
+  "cp {root}/apps/mcp/.env apps/mcp/.env",
+  "cp {root}/apps/web/.dev.vars apps/web/.dev.vars",
+  "vp install",
+  "cd apps/web && pnpm exec wrangler types",
+]
+
+# apps/web dev is pinned to --port 3000, so two tabs would collide: never autostart.
+[[panes]]
+split = "down"
+ratio = 0.3
+label = "dev"
+command = "vp run dev"
+autostart = false
